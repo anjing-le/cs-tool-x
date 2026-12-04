@@ -334,6 +334,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   func requestDisconnect() { disconnect() }
   @objc private func disconnect() {
     guard !busy else { return }
+    cancelDDL()
     setBusy(true)
     Task { [weak self] in
       guard let self else { return }
