@@ -38,6 +38,20 @@ p=subprocess.Popen(['/opt/homebrew/bin/mysqld','--no-defaults',f'--datadir={BASE
 ready(13306)
 run(['/opt/homebrew/bin/mysql','--no-defaults','-h127.0.0.1','-P13306','-uroot','-e',"CREATE DATABASE IF NOT EXISTS datax_fixture; CREATE TABLE IF NOT EXISTS datax_fixture.sample (id BIGINT PRIMARY KEY, label VARCHAR(100)); REPLACE INTO datax_fixture.sample VALUES (9007199254740993, '本地测试');"])
 run([PG+'psql','-h127.0.0.1','-p16432','-Udatax_fixture','-dpostgres','-c',"CREATE TABLE IF NOT EXISTS sample (id BIGINT PRIMARY KEY, label TEXT); INSERT INTO sample VALUES (9007199254740993, '本地测试') ON CONFLICT DO NOTHING;"])
+run([PG+'psql','-h127.0.0.1','-p16432','-Udatax_fixture','-dpostgres','-c',r'''
+CREATE TABLE IF NOT EXISTS ddl_sample (
+ id bigint GENERATED ALWAYS AS IDENTITY (START WITH 7 INCREMENT BY 3) PRIMARY KEY,
+ name text UNIQUE DEFAULT 'a''b', qty integer DEFAULT 0 CHECK(qty>=0),
+ total integer GENERATED ALWAYS AS(qty*2) STORED);
+CREATE INDEX IF NOT EXISTS ddl_sample_lower ON ddl_sample(lower(name)) WHERE qty>0;
+ALTER TABLE ddl_sample ADD COLUMN IF NOT EXISTS parent_id bigint REFERENCES sample(id);
+COMMENT ON TABLE ddl_sample IS 'table''s comment';
+COMMENT ON COLUMN ddl_sample.name IS 'column comment';
+CREATE TABLE IF NOT EXISTS "ddl ""quoted""; table"("strange""name" text);
+CREATE TABLE IF NOT EXISTS ddl_partitioned(id integer) PARTITION BY RANGE(id);
+'''])
+run(['/opt/homebrew/bin/mysql','--no-defaults','-h127.0.0.1','-P13306','-uroot','-e',
+ "CREATE TABLE IF NOT EXISTS datax_fixture.ddl_sample(id BIGINT AUTO_INCREMENT PRIMARY KEY, qty INT DEFAULT 0, total INT GENERATED ALWAYS AS(qty*2) STORED);"])
 run(['/opt/homebrew/bin/redis-server','--bind','127.0.0.1','--port','16379','--save','','--appendonly','no','--daemonize','yes','--pidfile',BASE/'redis.pid','--logfile',BASE/'redis.log'])
 ready(16379)
 run(['/opt/homebrew/bin/redis-cli','-p','16379','SET','datax:fixture','本地测试'])

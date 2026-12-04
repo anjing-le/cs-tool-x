@@ -7,6 +7,10 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   let sessionID: String
   private let engine: EngineClient
   private var pendingPreview: [JSONValue]?
+  private var ddlTarget: String?
+  private var ddlTask: Task<Void, Never>?
+  private var ddlGeneration = 0
+  private var ddlButton: NSButton!
   private let editor: NSTextView
   private let editorScroll: NSScrollView
   private let resultFilter = Theme.field("筛选结果…")
@@ -81,7 +85,12 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     results.scroll.toolTip = "双击单元格查看完整内容"
     resultFilter.delegate = self
     resultFilter.setAccessibilityLabel("筛选当前结果")
-    let resultBar = Theme.stack([resultFilter, status, NSView(), nextButton], vertical: false)
+    ddlButton = Theme.button("DDL", target: self, action: #selector(showDDL))
+    ddlButton.setAccessibilityLabel("查看当前表 DDL")
+    ddlButton.toolTip = "查看并复制当前表结构，只读"
+    ddlButton.isHidden = true
+    let resultBar = Theme.stack([resultFilter, status, ddlButton, NSView(), nextButton], vertical: false)
+    resultBar.detachesHiddenViews = true
     resultFilter.widthAnchor.constraint(equalToConstant: 220).isActive = true
     errorLabel.textColor = NSColor(srgbRed: 0.65, green: 0.39, blue: 0.30, alpha: 1)
     errorLabel.maximumNumberOfLines = 2
@@ -135,6 +144,8 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
       guard let first = row.first else { return }
       target = first.text
     }
+    cancelDDL()
+    ddlTarget = profile.kind == .mysql || profile.kind == .pg ? target : nil
     setQueryMode(false)
     if profile.kind == .mysql || profile.kind == .pg {
       if let query = DataObjectQuery.select(
@@ -160,6 +171,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
       button?.isEnabled = !value
     }
     status.stringValue = value ? "等待响应…" : ""
+    ddlButton?.isEnabled = !value && ddlTask == nil && ddlTarget != nil
   }
   private func perform(action: String, text: String, target: String? = nil, cursor: String = "0") {
     guard !busy else { return }
@@ -231,6 +243,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   }
   func showQuery() { setQueryMode(true) }
   private func setQueryMode(_ query: Bool) {
+    if query { cancelDDL() }
     queryMode = query
     browseButton?.selected = !query
     queryButton?.selected = query
@@ -238,6 +251,50 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     targetField.isHidden = !query || profile.kind != .es
     runButton?.isHidden = !query
     historyButton?.isHidden = !query
+    ddlButton?.isHidden = query || ddlTarget == nil
+  }
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if newWindow == nil { cancelDDL() }
+    super.viewWillMove(toWindow: newWindow)
+  }
+  private func cancelDDL() {
+    ddlGeneration += 1
+    ddlTask?.cancel()
+    ddlTask = nil
+    ddlButton?.title = "DDL"
+    ddlButton?.isEnabled = !busy && ddlTarget != nil
+  }
+  @objc private func showDDL() {
+    guard !busy, ddlTask == nil, let target = ddlTarget,
+      let parent = window, parent.attachedSheet == nil else { return }
+    onInteraction?()
+    let generation = ddlGeneration
+    let name = context.stringValue
+    ddlButton.title = "读取中…"
+    ddlButton.isEnabled = false
+    ddlTask = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if generation == ddlGeneration {
+          ddlTask = nil
+          ddlButton.title = "DDL"
+          ddlButton.isEnabled = !busy && ddlTarget != nil
+        }
+      }
+      do {
+        let response = try await engine.run(id: sessionID, action: "ddl", text: "", target: target)
+        guard !Task.isCancelled, generation == ddlGeneration, window === parent,
+          parent.attachedSheet == nil else { return }
+        guard !response.truncated, let ddl = response.rows.first?.first?.text else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+        PaperDialog.show(title: "DDL · " + name,
+          text: "-- " + response.note + "\n\n" + ddl, window: parent, detail: true, copyable: true)
+      } catch {
+        guard !Task.isCancelled, generation == ddlGeneration, window === parent else { return }
+        Theme.error(error, window: parent)
+      }
+    }
   }
   @objc private func selectBrowse() {
     onInteraction?()

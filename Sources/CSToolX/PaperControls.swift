@@ -405,8 +405,9 @@ final class PaperSelect: PaperButton {
   private static var visible: [UUID: PaperDialog] = [:]
   private let id = UUID()
   private let panel: CursorSheetWindow
-  static func show(title: String, text: String, window: NSWindow?, detail: Bool = false) {
-    let dialog = PaperDialog(title: title, text: text, detail: detail)
+  private var copyText = ""
+  static func show(title: String, text: String, window: NSWindow?, detail: Bool = false, copyable: Bool = false) {
+    let dialog = PaperDialog(title: title, text: text, detail: detail, copyable: copyable)
     visible[dialog.id] = dialog
     if let window, window.attachedSheet == nil {
       window.beginSheet(dialog.panel)
@@ -415,11 +416,12 @@ final class PaperSelect: PaperButton {
       dialog.panel.makeKeyAndOrderFront(nil)
     }
   }
-  private init(title: String, text: String, detail: Bool) {
+  private init(title: String, text: String, detail: Bool, copyable: Bool) {
     panel = CursorSheetWindow(
       contentRect: NSRect(x: 0, y: 0, width: detail ? 680 : 460, height: detail ? 420 : 230),
       styleMask: [.borderless], backing: .buffered, defer: false)
     super.init()
+    copyText = text
     panel.title = title
     panel.isOpaque = false
     panel.backgroundColor = .clear
@@ -448,7 +450,10 @@ final class PaperSelect: PaperButton {
     field.setAccessibilityLabel(title)
     let close = Theme.button("关闭", target: self, action: #selector(dismiss), primary: true)
     close.keyEquivalent = "\u{1b}"
-    let footer = Theme.stack([NSView(), close], vertical: false)
+    let copy = Theme.button("复制", target: self, action: #selector(copyContent))
+    copy.isHidden = !copyable
+    let footer = Theme.stack([NSView(), copy, close], vertical: false)
+    footer.detachesHiddenViews = true
     let root = Theme.stack(
       [Theme.label(title, size: 19, weight: .medium), scroll, footer], spacing: 14)
     Theme.pin(root, to: surface, inset: 24)
@@ -462,6 +467,10 @@ final class PaperSelect: PaperButton {
     panel.sheetParent?.endSheet(panel)
     panel.orderOut(nil)
     Self.visible[id] = nil
+  }
+  @objc private func copyContent() {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(copyText, forType: .string)
   }
 }
 

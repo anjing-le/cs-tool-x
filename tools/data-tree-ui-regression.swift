@@ -202,6 +202,11 @@ import ToolCore
       profile: first, sessionID: "offscreen", elapsed: 0,
       engine: EngineClient(executable: URL(fileURLWithPath: "/missing/test-engine")))
     let editor = descendants(workspace).compactMap { $0 as? NSTextView }.first!
+    let ddlButton = descendants(workspace).compactMap { $0 as? NSButton }.first { $0.title == "DDL" }!
+    precondition(ddlButton.isHidden, "Query without a selected table does not offer unrelated DDL")
+    workspace.preview([.string("public"), .string("sample")])
+    precondition(!ddlButton.isHidden && !ddlButton.isEnabled,
+      "Table preview offers DDL at the result bar but disables it while data is loading")
     editor.string = "SELECT 42 AS draft"
     descendants(workspace).compactMap { $0 as? NSButton }.first { $0.title == "数据" }!.performClick(
       nil)

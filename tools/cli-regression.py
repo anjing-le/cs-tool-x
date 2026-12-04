@@ -89,6 +89,11 @@ for line in sys.stdin:
     call(['data','browse',pid,'--level','tables'],{},status=2)
     browse=call(['data','browse',pid,'--level','tables','--scope',"quote'schema",'--engine',str(fake)],{'password':'ephemeral-test-password'})
     assert browse['output']['rows'][0][0]=='9007199254740993'
+    call(['data','ddl',pid],{'schema':'public'},status=2)
+    call(['data','ddl',pid],{'schema':'','table':'sample'},status=2)
+    call(['data','ddl',pid],{'schema':'public','table':'sample','text':'DROP TABLE sample'},status=2)
+    definition=call(['data','ddl',pid,'--engine',str(fake)],{'schema':"quote'schema",'table':'odd;table'})
+    assert definition['output']['rows'][0][0]=='9007199254740993'
     call(['data','query',pid,'--engine','/missing/fixture-engine'],{'text':'SELECT 1'},status=5)
     credential_state=call(['profiles','credentials','status',pid]);assert not credential_state['stored']
     call(['profiles','credentials','set',pid,'--if-revision',credential_state['revision']],{'password':'stored-fixture-secret'})

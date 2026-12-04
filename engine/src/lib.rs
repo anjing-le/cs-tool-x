@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::RwLock;
+mod ddl;
 
 const ROW_LIMIT: usize = 500;
 const CELL_LIMIT: usize = 65_536;
@@ -472,6 +473,31 @@ fn redis_keyspaces(info: &str) -> Result<Output, String> {
 }
 
 async fn execute(session: &Session, request: &Request) -> Result<Output, String> {
+    if request.action == "ddl" {
+        let parts = ddl::target(&request.target)?;
+        let mysql = matches!(session, Session::Mysql(_));
+        let output = match session {
+            Session::Mysql(pool) => {
+                let sql = format!(
+                    "SHOW CREATE TABLE {}.{}",
+                    quote_identifier(&parts[0], true),
+                    quote_identifier(&parts[1], true)
+                );
+                read_rows!(pool, &sql, true, None::<&str>, |raw| {
+                    <Vec<u8> as sqlx::Decode<sqlx::MySql>>::decode(raw)
+                })?
+            }
+            Session::Pg(pool) => read_rows!(
+                pool,
+                ddl::PG_SQL,
+                false,
+                Some(request.target.as_str()),
+                |raw: sqlx::postgres::PgValueRef<'_>| raw.as_bytes().map(|b| b.to_vec())
+            )?,
+            _ => return Err("此连接类型不支持表 DDL。".into()),
+        };
+        return ddl::finish(output, mysql);
+    }
     match session {
         Session::Mysql(_) | Session::Pg(_) => {
             let mysql = matches!(session, Session::Mysql(_));
@@ -951,6 +977,80 @@ mod tests {
             .await
             .unwrap();
             assert!(!preview.rows.is_empty());
+            let definition =
+                fixture_run(&session, "ddl", "", &json!([schema, "sample"]).to_string())
+                    .await
+                    .unwrap();
+            assert_eq!(definition.columns, ["ddl"]);
+            let sql = definition.rows[0][0].as_str().unwrap();
+            assert!(sql.contains("CREATE TABLE") && sql.contains("PRIMARY KEY"));
+            let definition = fixture_run(
+                &session,
+                "ddl",
+                "",
+                &json!([schema, "ddl_sample"]).to_string(),
+            )
+            .await
+            .unwrap();
+            let sql = definition.rows[0][0].as_str().unwrap();
+            assert!(sql.contains("GENERATED ALWAYS AS"));
+            if kind == "pg" {
+                assert!(sql.contains("START WITH 7 INCREMENT BY 3"));
+                assert!(sql.contains("COMMENT ON TABLE") && sql.contains("COMMENT ON COLUMN"));
+                assert!(sql.contains("CREATE INDEX") && sql.contains("CHECK"));
+                assert!(sql.contains("FOREIGN KEY"));
+                assert!(fixture_run(
+                    &session,
+                    "ddl",
+                    "",
+                    &json!([schema, "ddl_partitioned"]).to_string()
+                )
+                .await
+                .is_err());
+                // Execute only in the isolated fixture, then roll back: generated
+                // identities, expressions, constraints, indexes and comments must
+                // be real PostgreSQL DDL, not merely plausible display strings.
+                if let Session::Pg(pool) = &session {
+                    let mut tx = pool.begin().await.unwrap();
+                    sqlx::raw_sql("DROP TABLE public.ddl_sample")
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    sqlx::raw_sql(sql).execute(&mut *tx).await.unwrap();
+                    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_catalog.pg_indexes WHERE schemaname='public' AND tablename='ddl_sample'")
+                        .fetch_one(&mut *tx).await.unwrap();
+                    assert_eq!(count, 3);
+                    tx.rollback().await.unwrap();
+                }
+                let quoted = fixture_run(
+                    &session,
+                    "ddl",
+                    "",
+                    &json!([schema, "ddl \"quoted\"; table"]).to_string(),
+                )
+                .await
+                .unwrap();
+                assert!(quoted.rows[0][0]
+                    .as_str()
+                    .unwrap()
+                    .contains("\"ddl \"\"quoted\"\"; table\""));
+            }
+            assert!(fixture_run(
+                &session,
+                "ddl",
+                "",
+                &json!([schema, "missing; DROP TABLE sample"]).to_string()
+            )
+            .await
+            .is_err());
+            assert!(fixture_run(
+                &session,
+                "preview",
+                "",
+                &json!([schema, "sample"]).to_string()
+            )
+            .await
+            .is_ok());
             let many = if kind == "mysql" {
                 "WITH RECURSIVE n AS (SELECT 1 AS v UNION ALL SELECT v+1 FROM n WHERE v<600) SELECT * FROM n"
             } else {

@@ -4,7 +4,16 @@ import ToolCore
 
 struct DataCommands: ParsableCommand {
   static let configuration = CommandConfiguration(
-    commandName: "data", subcommands: [Query.self, Catalog.self, Browse.self])
+    commandName: "data", subcommands: [Query.self, Catalog.self, Browse.self, DDL.self])
+  struct DDL: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "ddl")
+    @OptionGroup var options: Options
+    @OptionGroup var source: Input
+    @Argument var id: String
+    func run() async throws {
+      try await query(id: id, options: options, request: source.read(), catalog: true, ddl: true)
+    }
+  }
   struct Query: AsyncParsableCommand {
     @OptionGroup var options: Options
     @OptionGroup var source: Input
@@ -42,14 +51,17 @@ struct DataCommands: ParsableCommand {
 }
 private func query(
   id: String, options: Options, request: Request, catalog: Bool, browseAction: String? = nil,
-  scope: String = ""
+  scope: String = "", ddl: Bool = false
 ) async throws {
   try request.allow(
-    browseAction != nil
+    ddl ? ["password", "apiKey", "schema", "table"] : browseAction != nil
       ? ["password", "apiKey"]
       : catalog
         ? ["password", "apiKey", "text"] : ["password", "apiKey", "text", "target", "cursor"])
   let profile = try findProfile(id, in: ProfileStore(directory: options.directory).load())
+  if ddl && profile.kind != .mysql && profile.kind != .pg {
+    throw CLIProblem.input("DDL is supported only for MySQL and PostgreSQL.")
+  }
   if let action = browseAction {
     let supported =
       profile.kind == .mysql || profile.kind == .pg
@@ -63,14 +75,21 @@ private func query(
   let password = try request.string("password", default: saved?.password ?? "")
   let apiKey = try request.string("apiKey", default: saved?.apiKey ?? "")
   let text = try request.string("text", default: catalog ? "*" : nil)
-  let target = try request.string("target", default: "")
+  var target = try request.string("target", default: "")
+  if ddl {
+    let parts = [try request.string("schema"), try request.string("table")]
+    guard parts.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 1024 && !$0.contains("\0") }) else {
+      throw CLIProblem.input("Provide a valid schema/database and table.")
+    }
+    target = String(data: try JSONEncoder().encode(parts), encoding: .utf8)!
+  }
   let cursor = try request.string("cursor", default: "0")
   let engine = EngineClient(executable: options.engineURL)
   do {
     let (session, elapsed) = try await engine.connect(
       profile: profile, password: password, apiKey: apiKey)
     let output = try await engine.run(
-      id: session, action: browseAction ?? (catalog ? "catalog" : "query"), text: text,
+      id: session, action: ddl ? "ddl" : (browseAction ?? (catalog ? "catalog" : "query")), text: text,
       target: browseAction == nil ? target : scope, cursor: cursor
     )
     try await engine.disconnect(id: session)

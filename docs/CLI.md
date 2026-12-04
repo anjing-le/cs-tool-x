@@ -1,5 +1,7 @@
 # CLI 与 Agent 接入
 
+0.0.39 起可用 `data ddl UUID --input FILE|-`，JSON 必填 `schema`（MySQL 为库名）和 `table`，可选本次 password/apiKey；只读取表结构，不执行返回的 SQL。PG 生成普通表的结构定义，非完整迁移备份；500 项、每项 64KiB、最终 256KiB，超限拒绝。具体协议以安装版本 schema 为准。
+
 GUI 与 CLI 共用 ToolCore、同一份本地配置和数据引擎。CLI 不启动窗口、不依赖 GUI 正在运行，不创建常驻服务。每条网络命令独立连接，用完退出；不会操纵客户端里已经打开的标签或会话。
 
 ## 安装与自检
