@@ -56,6 +56,11 @@ jobs:
         run: |
           swiftc -parse-as-library -I .build/debug/Modules Sources/CSToolX/Theme.swift Sources/CSToolX/PaperControls.swift Sources/CSToolX/WorkbenchWindow.swift Sources/CSToolX/WritingCursors.swift Sources/CSToolX/WritingCursorPreviewTheme.swift Sources/CSToolX/WritingDragCursor.swift Sources/CSToolX/LauncherView.swift .build/debug/ToolCore.build/*.o tools/launcher-ui-regression.swift -o .local/launcher-ui-regression
           python3 tools/run-ui-regression.py .local/launcher-ui-regression Resources/Entrances
+      - name: Global interface zoom
+        timeout-minutes: 3
+        run: |
+          swiftc -parse-as-library Sources/CSToolX/Theme.swift Sources/CSToolX/PaperControls.swift Sources/CSToolX/WorkbenchWindow.swift Sources/CSToolX/WritingCursors.swift Sources/CSToolX/WritingCursorPreviewTheme.swift Sources/CSToolX/WritingDragCursor.swift Sources/CSToolX/Shell/SplitHandle.swift tools/interface-zoom-regression.swift -o .local/interface-zoom-regression
+          python3 tools/run-ui-regression.py .local/interface-zoom-regression
       - name: Offline toolbox layouts
         timeout-minutes: 3
         run: |

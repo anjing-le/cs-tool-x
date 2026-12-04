@@ -87,6 +87,7 @@ final class WorkbenchController: NSWindowController {
       body.bottomAnchor.constraint(equalTo: root.bottomAnchor),
     ])
     root.installDragRegion()
+    InterfaceZoom.install(in: window)
     window.onNavigate = { [weak self] forward in
       guard let self, self.canNavigate else { return false }
       if forward { self.goForward() } else { self.goBack() }
@@ -289,6 +290,7 @@ final class WorkbenchController: NSWindowController {
     layout.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 16, right: 20)
     Theme.pin(layout, to: panel.contentView!)
     workspace.widthAnchor.constraint(equalTo: layout.widthAnchor).isActive = true
+    InterfaceZoom.install(in: panel, fitContent: true)
     sftpSheet = panel
     window.beginSheet(panel)
   }

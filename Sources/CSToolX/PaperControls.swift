@@ -280,6 +280,7 @@ final class PaperPopupWindow: CursorSheetWindow {
     stack.setFrameSize(NSSize(width: width - 12, height: CGFloat(titles.count) * 36))
     scroll.documentView = stack
     panel.handleKey = { [weak self] event in self?.key(event) ?? false }
+    InterfaceZoom.install(in: panel, fitContent: true)
   }
   func show() {
     guard let anchor, let parent = anchor.window else { return }
@@ -455,6 +456,7 @@ final class PaperSelect: PaperButton {
       view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
     }
     scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: detail ? 260 : 90).isActive = true
+    InterfaceZoom.install(in: panel, fitContent: true)
   }
   @objc private func dismiss() {
     panel.sheetParent?.endSheet(panel)

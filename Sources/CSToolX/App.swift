@@ -66,11 +66,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     NSApp.mainMenu = menu
     NSApp.windowsMenu = windowItem.submenu
+    let viewMenu = NSMenuItem()
+    menu.addItem(viewMenu)
+    viewMenu.submenu = NSMenu(title: "显示")
+    for (title, action, key) in [
+      ("放大", #selector(zoomIn), "+"), ("缩小", #selector(zoomOut), "-"),
+      ("实际大小", #selector(resetZoom), "0"),
+    ] {
+      let item = viewMenu.submenu!.addItem(withTitle: title, action: action, keyEquivalent: key)
+      item.target = self
+    }
     workbench = WorkbenchController(engine: engine)
     workbench?.onCheckUpdates = { [weak self] in self?.updater.check(nil) }
     workbench?.showWindow(nil)
     workbench?.window?.makeKeyAndOrderFront(nil)
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      if InterfaceZoom.handle(event) { return nil }
       guard let self, let window = self.workbench?.window,
         event.window === window || window.isKeyWindow, window.attachedSheet == nil
       else { return event }
@@ -119,6 +130,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   @objc private func home() { workbench?.goHome() }
   @objc private func newTab() { workbench?.newShellTab() }
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if [#selector(zoomIn), #selector(zoomOut), #selector(resetZoom)].contains(item.action) {
+      guard let window = NSApp.keyWindow, window.contentView is ZoomViewport,
+        !((window.firstResponder as? NSTextView)?.hasMarkedText() ?? false)
+      else { return false }
+      if item.action == #selector(zoomIn) { return InterfaceZoom.canIncrease }
+      if item.action == #selector(zoomOut) { return InterfaceZoom.canDecrease }
+      return InterfaceZoom.percent != 100
+    }
     if item.action == #selector(back) {
       return NSApp.keyWindow === workbench?.window && workbench?.canGoBack == true
     }
@@ -128,6 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     return true
   }
   @objc private func back() { workbench?.goBack() }
+  @objc private func zoomIn() { InterfaceZoom.change(1) }
+  @objc private func zoomOut() { InterfaceZoom.change(-1) }
+  @objc private func resetZoom() { InterfaceZoom.change(0) }
   @objc private func forward() { workbench?.goForward() }
   @objc private func closeWindow() { NSApp.keyWindow?.performClose(nil) }
   @objc private func splitHorizontal() { workbench?.splitShell(vertical: false) }

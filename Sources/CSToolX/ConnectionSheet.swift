@@ -117,6 +117,7 @@ final class ConnectionSheet: NSWindowController {
     fill()
     passwordField.stringValue = credentials?.password ?? ""
     apiKeyField.stringValue = credentials?.apiKey ?? ""
+    InterfaceZoom.install(in: window, fitContent: true)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }

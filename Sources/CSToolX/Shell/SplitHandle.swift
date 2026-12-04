@@ -32,6 +32,7 @@ final class SplitHandleView: NSView, WritingCursorProviding {
   var finish: (() -> Void)?
   private var startCoordinate: CGFloat = 0
   private var startSize: CGFloat = 0
+  private var dragScale: CGFloat = 1
   private var dragging = false
   private var resizeCursor: NSCursor { WritingCursors.cursor(for: writingCursorRole) }
   private func coordinate(_ event: NSEvent) -> CGFloat {
@@ -50,6 +51,8 @@ final class SplitHandleView: NSView, WritingCursorProviding {
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
     startCoordinate = coordinate(event)
+    // Window positions are physical points, primarySize uses the scaled view's points.
+    dragScale = abs(convert(NSSize(width: 1, height: 1), to: nil).width)
     startSize = primarySize
     dragging = true
     resizeCursor.push()
@@ -57,11 +60,11 @@ final class SplitHandleView: NSView, WritingCursorProviding {
   override func mouseDragged(with event: NSEvent) {
     guard dragging else { return }
     // Window coordinates stay fixed even while this handle changes position.
-    resize?(startSize + coordinate(event) - startCoordinate)
+    resize?(startSize + (coordinate(event) - startCoordinate) / max(0.01, dragScale))
   }
   override func mouseUp(with event: NSEvent) {
     guard dragging else { return }
-    resize?(startSize + coordinate(event) - startCoordinate)
+    resize?(startSize + (coordinate(event) - startCoordinate) / max(0.01, dragScale))
     dragging = false
     finish?()
     NSCursor.pop()
