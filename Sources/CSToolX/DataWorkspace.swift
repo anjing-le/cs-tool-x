@@ -88,7 +88,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     resultFilter.setAccessibilityLabel("筛选当前结果")
     ddlButton = Theme.button("DDL", target: self, action: #selector(showDDL))
     ddlButton.setAccessibilityLabel("查看当前表 DDL")
-    ddlButton.toolTip = "查看表结构；5 分钟会话缓存，弹窗内可刷新；不写入磁盘"
+    ddlButton.toolTip = "查看表结构；5 分钟会话缓存；按住 Option 点击重新读取，不写入磁盘"
     ddlButton.isHidden = true
     let resultBar = Theme.stack([resultFilter, status, ddlButton, NSView(), nextButton], vertical: false)
     resultBar.detachesHiddenViews = true
@@ -266,19 +266,17 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     ddlButton?.isEnabled = !busy && ddlTarget != nil
   }
   func invalidateDDLCache() { ddlCache.removeAll(); cancelDDL() }
-  @objc private func showDDL() { loadDDL(force: false) }
-  private func presentDDL(_ text: String, name: String, parent: NSWindow, target: String, generation: Int) {
-    PaperDialog.show(title: "DDL · " + name, text: text, window: parent, detail: true, copyable: true,
-      refresh: { [weak self, weak parent] update in
-        guard let self, let parent, self.window === parent,
-          self.ddlGeneration == generation, self.ddlTarget == target else { return }
-        self.loadDDL(force: true, update: update)
-      })
+  @objc private func showDDL() {
+    if NSApp.currentEvent?.modifierFlags.contains(.option) == true { refreshDDL() }
+    else { loadDDL(force: false) }
   }
-  private func loadDDL(force: Bool, update: ((Result<String, Error>) -> Void)? = nil) {
+  func refreshDDL() { loadDDL(force: true) }
+  private func presentDDL(_ text: String, name: String, parent: NSWindow, target: String, generation: Int) {
+    PaperDialog.show(title: "DDL · " + name, text: text, window: parent, detail: true, copyable: true)
+  }
+  private func loadDDL(force: Bool) {
     guard !busy, ddlTask == nil, let target = ddlTarget,
-      let parent = window, parent.attachedSheet == nil || update != nil else { return }
-    let expectedSheet = parent.attachedSheet
+      let parent = window, parent.attachedSheet == nil else { return }
     onInteraction?()
     let generation = ddlGeneration
     let name = context.stringValue
@@ -302,7 +300,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
       do {
         let response = try await engine.run(id: sessionID, action: "ddl", text: "", target: target)
         guard !Task.isCancelled, generation == ddlGeneration, window === parent,
-          parent.attachedSheet === expectedSheet else { return }
+          parent.attachedSheet == nil else { return }
         guard !response.truncated, let ddl = response.rows.first?.first?.text else {
           throw CocoaError(.fileReadCorruptFile)
         }
@@ -314,12 +312,10 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         ddlButton.title = "DDL"
         ddlButton.isEnabled = !busy && ddlTarget != nil
         completed = true
-        if let update { update(.success(text)) }
-        else { presentDDL(text, name: name, parent: parent, target: target, generation: generation) }
+        presentDDL(text, name: name, parent: parent, target: target, generation: generation)
       } catch {
         guard !Task.isCancelled, generation == ddlGeneration, window === parent else { return }
-        if let update { update(.failure(error)) }
-        else { Theme.error(error, window: parent) }
+        Theme.error(error, window: parent)
       }
     }
   }

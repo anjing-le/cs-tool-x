@@ -295,28 +295,6 @@ import ToolCore
     let refreshWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500),
       styleMask: [.borderless], backing: .buffered, defer: false)
     refreshWindow.isReleasedWhenClosed = false
-    var refreshed = false
-    PaperDialog.show(title: "Fixture DDL", text: "CREATE TABLE fixture(id integer);", window: refreshWindow,
-      detail: true, copyable: true, refresh: { update in
-        refreshed = refreshWindow.attachedSheet != nil
-        update(.success("CREATE TABLE refreshed(id integer);"))
-      })
-    let sheet = refreshWindow.attachedSheet!
-    let refreshButton = descendants(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "刷新" }!
-    refreshButton.performClick(nil)
-    for _ in 0..<80 {
-      if refreshed { break }
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-    precondition(refreshed && refreshWindow.attachedSheet === sheet, "Refresh updates the same sheet without detaching it")
-    precondition(descendants(sheet.contentView!).compactMap { $0 as? NSTextView }.contains { $0.string.contains("TABLE refreshed") })
-    descendants(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "关闭" }!.performClick(nil)
-    for _ in 0..<80 {
-      if refreshWindow.attachedSheet == nil { break }
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-    print("DDL refresh sheet lifecycle passed"); fflush(stdout)
-    refreshWindow.orderOut(nil)
     let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("ddl-ui-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: fixture) }
@@ -364,8 +342,10 @@ import ToolCore
     try await waitFor { refreshWindow.attachedSheet != nil }
     precondition((try? String(contentsOf: counter, encoding: .utf8)) == "1", "Reopening DDL makes no engine request")
     print("DDL cache hit passed"); fflush(stdout)
-    dialogButton("刷新").performClick(nil)
-    try await waitFor { (try? String(contentsOf: counter, encoding: .utf8)) == "2" && refreshWindow.attachedSheet != nil && descendants(refreshWindow.attachedSheet!.contentView!).compactMap { $0 as? NSButton }.contains { $0.title == "刷新" && $0.isEnabled } }
+    dialogButton("关闭").performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet == nil }
+    ddlWorkspace.refreshDDL()
+    try await waitFor { (try? String(contentsOf: counter, encoding: .utf8)) == "2" && refreshWindow.attachedSheet != nil }
     dialogButton("关闭").performClick(nil)
     try await waitFor { refreshWindow.attachedSheet == nil }
     ddlWorkspace.invalidateDDLCache()
