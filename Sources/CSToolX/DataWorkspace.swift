@@ -269,15 +269,16 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   @objc private func showDDL() { loadDDL(force: false) }
   private func presentDDL(_ text: String, name: String, parent: NSWindow, target: String, generation: Int) {
     PaperDialog.show(title: "DDL · " + name, text: text, window: parent, detail: true, copyable: true,
-      refresh: { [weak self, weak parent] in
+      refresh: { [weak self, weak parent] update in
         guard let self, let parent, self.window === parent,
           self.ddlGeneration == generation, self.ddlTarget == target else { return }
-        self.loadDDL(force: true)
+        self.loadDDL(force: true, update: update)
       })
   }
-  private func loadDDL(force: Bool) {
+  private func loadDDL(force: Bool, update: ((Result<String, Error>) -> Void)? = nil) {
     guard !busy, ddlTask == nil, let target = ddlTarget,
-      let parent = window, parent.attachedSheet == nil else { return }
+      let parent = window, parent.attachedSheet == nil || update != nil else { return }
+    let expectedSheet = parent.attachedSheet
     onInteraction?()
     let generation = ddlGeneration
     let name = context.stringValue
@@ -301,7 +302,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
       do {
         let response = try await engine.run(id: sessionID, action: "ddl", text: "", target: target)
         guard !Task.isCancelled, generation == ddlGeneration, window === parent,
-          parent.attachedSheet == nil else { return }
+          parent.attachedSheet === expectedSheet else { return }
         guard !response.truncated, let ddl = response.rows.first?.first?.text else {
           throw CocoaError(.fileReadCorruptFile)
         }
@@ -313,10 +314,12 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         ddlButton.title = "DDL"
         ddlButton.isEnabled = !busy && ddlTarget != nil
         completed = true
-        presentDDL(text, name: name, parent: parent, target: target, generation: generation)
+        if let update { update(.success(text)) }
+        else { presentDDL(text, name: name, parent: parent, target: target, generation: generation) }
       } catch {
         guard !Task.isCancelled, generation == ddlGeneration, window === parent else { return }
-        Theme.error(error, window: parent)
+        if let update { update(.failure(error)) }
+        else { Theme.error(error, window: parent) }
       }
     }
   }

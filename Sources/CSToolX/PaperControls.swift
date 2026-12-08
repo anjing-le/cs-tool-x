@@ -406,19 +406,18 @@ final class PaperSelect: PaperButton {
   private let id = UUID()
   private let panel: CursorSheetWindow
   private var copyText = ""
-  private var refreshAction: (() -> Void)?
-  static func show(title: String, text: String, window: NSWindow?, detail: Bool = false, copyable: Bool = false, refresh: (() -> Void)? = nil) {
+  typealias Refresh = (@escaping (Result<String, Error>) -> Void) -> Void
+  private var refreshAction: Refresh?
+  private var detailField: NSTextView!
+  private var refreshButton: NSButton!
+  private var refreshStatus: NSTextField!
+  private var refreshing = false
+  static func show(title: String, text: String, window: NSWindow?, detail: Bool = false, copyable: Bool = false, refresh: Refresh? = nil) {
     let dialog = PaperDialog(title: title, text: text, detail: detail, copyable: copyable, refreshable: refresh != nil)
     dialog.refreshAction = refresh
     visible[dialog.id] = dialog
     if let window, window.attachedSheet == nil {
-      window.beginSheet(dialog.panel) { response in
-        if response.rawValue == 1001 {
-          // AppKit may invoke completion before clearing attachedSheet; re-open
-          // on the next main-actor turn, after the old sheet is fully detached.
-          Task { @MainActor in refresh?() }
-        }
-      }
+      window.beginSheet(dialog.panel)
     } else {
       dialog.panel.center()
       dialog.panel.makeKeyAndOrderFront(nil)
@@ -455,6 +454,7 @@ final class PaperSelect: PaperButton {
       detail ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12)
     field.textContainerInset = NSSize(width: 2, height: 10)
     field.string = text
+    detailField = field
     field.setAccessibilityLabel(title)
     let close = Theme.button("关闭", target: self, action: #selector(dismiss), primary: true)
     close.keyEquivalent = "\u{1b}"
@@ -463,10 +463,13 @@ final class PaperSelect: PaperButton {
     let refresh = Theme.button("刷新", target: self, action: #selector(refreshContent))
     refresh.toolTip = "跳过会话缓存，重新读取数据库中的表结构"
     refresh.isHidden = !refreshable
+    refreshButton = refresh
+    refreshStatus = Theme.label("", size: 11, muted: true)
+    refreshStatus.isHidden = true
     let footer = Theme.stack([NSView(), refresh, copy, close], vertical: false)
     footer.detachesHiddenViews = true
     let root = Theme.stack(
-      [Theme.label(title, size: 19, weight: .medium), scroll, footer], spacing: 14)
+      [Theme.label(title, size: 19, weight: .medium), scroll, refreshStatus, footer], spacing: 14)
     Theme.pin(root, to: surface, inset: 24)
     for view in [scroll, footer] {
       view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
@@ -484,10 +487,26 @@ final class PaperSelect: PaperButton {
     NSPasteboard.general.setString(copyText, forType: .string)
   }
   @objc private func refreshContent() {
-    guard let parent = panel.sheetParent, refreshAction != nil else { return }
-    parent.endSheet(panel, returnCode: NSApplication.ModalResponse(rawValue: 1001))
-    panel.orderOut(nil)
-    Self.visible[id] = nil
+    guard !refreshing, let refreshAction else { return }
+    refreshing = true
+    refreshButton.isEnabled = false
+    refreshButton.title = "读取中…"
+    refreshStatus.isHidden = true
+    refreshAction { [weak self] result in
+      guard let self, Self.visible[id] === self else { return }
+      refreshing = false
+      refreshButton.title = "刷新"
+      refreshButton.isEnabled = true
+      switch result {
+      case .success(let text):
+        copyText = text
+        detailField.string = text
+        detailField.scrollRangeToVisible(NSRange(location: 0, length: 0))
+      case .failure(let error):
+        refreshStatus.stringValue = "刷新失败，保留上次结果：" + error.localizedDescription
+        refreshStatus.isHidden = false
+      }
+    }
   }
 }
 
