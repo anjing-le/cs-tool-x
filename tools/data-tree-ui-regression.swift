@@ -347,6 +347,7 @@ import ToolCore
     openDDL.performClick(nil)
     try await waitFor { refreshWindow.attachedSheet != nil }
     precondition((try? String(contentsOf: counter, encoding: .utf8)) == "1")
+    precondition(openDDL.title == "DDL" && openDDL.isEnabled, "Request completes before sheet presentation, including optimized builds")
     print("DDL first read passed"); fflush(stdout)
     dialogButton("关闭").performClick(nil)
     try await waitFor { refreshWindow.attachedSheet == nil }

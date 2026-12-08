@@ -43,7 +43,7 @@ jobs:
       - name: Data tree component regression
         timeout-minutes: 3
         run: |
-          swiftc -parse-as-library -I .build/debug/Modules Sources/CSToolX/Theme.swift Sources/CSToolX/PaperControls.swift Sources/CSToolX/WorkbenchWindow.swift Sources/CSToolX/WritingCursors.swift Sources/CSToolX/WritingCursorPreviewTheme.swift Sources/CSToolX/WritingDragCursor.swift Sources/CSToolX/Shell/ActionTarget.swift Sources/CSToolX/DataNavigator.swift Sources/CSToolX/DataBrowser.swift Sources/CSToolX/DataWorkspace.swift .build/debug/ToolCore.build/*.o tools/data-tree-ui-regression.swift -o .local/data-tree-ui-regression
+          swiftc -O -parse-as-library -I .build/debug/Modules Sources/CSToolX/Theme.swift Sources/CSToolX/PaperControls.swift Sources/CSToolX/WorkbenchWindow.swift Sources/CSToolX/WritingCursors.swift Sources/CSToolX/WritingCursorPreviewTheme.swift Sources/CSToolX/WritingDragCursor.swift Sources/CSToolX/Shell/ActionTarget.swift Sources/CSToolX/DataNavigator.swift Sources/CSToolX/DataBrowser.swift Sources/CSToolX/DataWorkspace.swift .build/debug/ToolCore.build/*.o tools/data-tree-ui-regression.swift -o .local/data-tree-ui-regression
           python3 tools/run-ui-regression.py .local/data-tree-ui-regression
       - name: Read-only Git browser
         timeout-minutes: 3

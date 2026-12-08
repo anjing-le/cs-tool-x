@@ -290,8 +290,9 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     ddlButton.isEnabled = false
     ddlTask = Task { [weak self] in
       guard let self else { return }
+      var completed = false
       defer {
-        if generation == ddlGeneration {
+        if !completed, generation == ddlGeneration {
           ddlTask = nil
           ddlButton.title = "DDL"
           ddlButton.isEnabled = !busy && ddlTarget != nil
@@ -306,6 +307,12 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         }
         let text = "-- " + response.note + "\n\n" + ddl
         ddlCache.insert(text, for: target)
+        // Complete the request before presenting AppKit's sheet. Sheet setup
+        // can re-enter the event loop; reopening/refreshing must see idle state.
+        ddlTask = nil
+        ddlButton.title = "DDL"
+        ddlButton.isEnabled = !busy && ddlTarget != nil
+        completed = true
         presentDDL(text, name: name, parent: parent, target: target, generation: generation)
       } catch {
         guard !Task.isCancelled, generation == ddlGeneration, window === parent else { return }
