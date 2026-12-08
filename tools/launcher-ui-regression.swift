@@ -60,9 +60,12 @@ import ToolCore
     let cache = artwork.images["shell"]!
     await artwork.load()
     precondition(artwork.images["shell"] === cache, "Returning home reuses decoded artwork")
-    let host = NSHostingView(rootView: LauncherView(artwork: artwork) { _ in })
+    var entered: [ToolModule] = []
+    let host = LauncherHostingView(rootView: LauncherView(artwork: artwork) { entered.append($0) })
     let window = WorkbenchWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 850))
     window.contentView = host
+    InterfaceZoom.change(0)
+    InterfaceZoom.install(in: window)
     for (width, height) in [(1440, 850), (980, 680), (1920, 900)] {
       window.setContentSize(NSSize(width: width, height: height))
       host.layoutSubtreeIfNeeded()
@@ -90,6 +93,57 @@ import ToolCore
       let image = sample(Double(width) / 8, 40)
       precondition(image.alphaComponent > 0.99 && min(image.redComponent, image.greenComponent, image.blueComponent) < 0.96,
         "Card interior retains illustration")
+      func targets(_ view: NSView) -> [HitButton] {
+        (view as? HitButton).map { [$0] } ?? view.subviews.flatMap(targets)
+      }
+      for percent in [80, 100, 120, 150] {
+        InterfaceZoom.change(0)
+        while InterfaceZoom.percent != percent {
+          InterfaceZoom.change(InterfaceZoom.percent < percent ? 1 : -1)
+        }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        let buttons = targets(host)
+        precondition(buttons.count == 5, "Five independent native hit targets")
+        let upper = buttons.sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }.prefix(4)
+          .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let lower = buttons.first { candidate in !upper.contains(where: { $0 === candidate }) }!
+        for pair in zip(upper, upper.dropFirst()) {
+          let left = pair.0.convert(pair.0.bounds, to: nil)
+          let right = pair.1.convert(pair.1.bounds, to: nil)
+          precondition(left.maxX < right.minX, "Adjacent entrance frames never overlap")
+          let point = NSPoint(x: (left.maxX + right.minX) / 2, y: left.midY)
+          let root = window.contentView!
+          let parentPoint = root.superview?.convert(point, from: nil) ?? point
+          precondition(!(root.hitTest(parentPoint) is HitButton), "Gutters cannot launch either neighbor")
+        }
+        let modules: [ToolModule] = [.terminal, .data, .git, .text, .utilities]
+        for (button, module) in zip(upper + [lower], modules) {
+          for x: CGFloat in [0.06, 0.5, 0.94] {
+            for y: CGFloat in [0.10, 0.5, 0.90] {
+              let point = button.convert(NSPoint(x: button.bounds.width * x, y: button.bounds.height * y), to: nil)
+              let root = window.contentView!
+              let parentPoint = root.superview?.convert(point, from: nil) ?? point
+              let hit = root.hitTest(parentPoint)
+              if hit !== button {
+                print("Hit mismatch", percent, width, module, x, y, "button", button.frame, button.bounds,
+                  "point", point, "viewport", window.contentView!.frame, window.contentView!.bounds,
+                  "hit", String(describing: hit), "parent", parentPoint)
+                print("host", host.frame, host.bounds, "flipped", host.isFlipped,
+                  "correct host point", host.convert(point, from: nil),
+                  "expected", button.accessibilityLabel() ?? "", "actual", (hit as? NSButton)?.accessibilityLabel() ?? "nil")
+                fflush(stdout)
+              }
+              precondition(hit === button, "Each card left/center/right owns its native hit area at \(percent)% and \(width)px")
+              let count = entered.count
+              button.performClick(nil)
+              precondition(entered.count == count + 1 && entered.last == module,
+                "Every area dispatches exactly the owning module")
+            }
+          }
+        }
+      }
+      InterfaceZoom.change(0)
     }
     print(
       "PASS: four independent upper entrances with responsive height and one full-width toolbox entrance at minimum, standard and wide sizes; five bounded cached illustrations; rounded outlined cards with narrow paper gutters. Offscreen rendering, not installed-window automation."

@@ -10,6 +10,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   private var ddlTarget: String?
   private var ddlTask: Task<Void, Never>?
   private var ddlGeneration = 0
+  private var ddlCache = DDLCache()
   private var ddlButton: NSButton!
   private let editor: NSTextView
   private let editorScroll: NSScrollView
@@ -87,7 +88,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     resultFilter.setAccessibilityLabel("筛选当前结果")
     ddlButton = Theme.button("DDL", target: self, action: #selector(showDDL))
     ddlButton.setAccessibilityLabel("查看当前表 DDL")
-    ddlButton.toolTip = "查看并复制当前表结构，只读"
+    ddlButton.toolTip = "查看表结构；5 分钟会话缓存，弹窗内可刷新；不写入磁盘"
     ddlButton.isHidden = true
     let resultBar = Theme.stack([resultFilter, status, ddlButton, NSView(), nextButton], vertical: false)
     resultBar.detachesHiddenViews = true
@@ -264,12 +265,27 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     ddlButton?.title = "DDL"
     ddlButton?.isEnabled = !busy && ddlTarget != nil
   }
-  @objc private func showDDL() {
+  func invalidateDDLCache() { ddlCache.removeAll(); cancelDDL() }
+  @objc private func showDDL() { loadDDL(force: false) }
+  private func presentDDL(_ text: String, name: String, parent: NSWindow, target: String, generation: Int) {
+    PaperDialog.show(title: "DDL · " + name, text: text, window: parent, detail: true, copyable: true,
+      refresh: { [weak self, weak parent] in
+        guard let self, let parent, self.window === parent,
+          self.ddlGeneration == generation, self.ddlTarget == target else { return }
+        self.loadDDL(force: true)
+      })
+  }
+  private func loadDDL(force: Bool) {
     guard !busy, ddlTask == nil, let target = ddlTarget,
       let parent = window, parent.attachedSheet == nil else { return }
     onInteraction?()
     let generation = ddlGeneration
     let name = context.stringValue
+    if force { ddlCache.remove(target) }
+    if let cached = ddlCache.value(for: target) {
+      presentDDL(cached, name: name, parent: parent, target: target, generation: generation)
+      return
+    }
     ddlButton.title = "读取中…"
     ddlButton.isEnabled = false
     ddlTask = Task { [weak self] in
@@ -288,8 +304,9 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
         guard !response.truncated, let ddl = response.rows.first?.first?.text else {
           throw CocoaError(.fileReadCorruptFile)
         }
-        PaperDialog.show(title: "DDL · " + name,
-          text: "-- " + response.note + "\n\n" + ddl, window: parent, detail: true, copyable: true)
+        let text = "-- " + response.note + "\n\n" + ddl
+        ddlCache.insert(text, for: target)
+        presentDDL(text, name: name, parent: parent, target: target, generation: generation)
       } catch {
         guard !Task.isCancelled, generation == ddlGeneration, window === parent else { return }
         Theme.error(error, window: parent)
@@ -335,6 +352,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   @objc private func disconnect() {
     guard !busy else { return }
     cancelDDL()
+    ddlCache.removeAll()
     setBusy(true)
     Task { [weak self] in
       guard let self else { return }

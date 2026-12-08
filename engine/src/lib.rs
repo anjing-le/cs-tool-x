@@ -8,7 +8,7 @@ use sqlparser::{
     parser::Parser,
     tokenizer::{Token, Tokenizer},
 };
-use sqlx::{Acquire, Column, ConnectOptions, Row, TypeInfo, ValueRef};
+use sqlx::{Acquire, Column, ConnectOptions, Connection, Row, TypeInfo, ValueRef};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -368,17 +368,15 @@ macro_rules! read_rows {
                 .await
                 .map_err(query_error)?;
         }
-        let mut tx = connection.begin().await.map_err(query_error)?;
-        if !$mysql {
-            sqlx::query("SET TRANSACTION READ ONLY")
-                .execute(&mut *tx)
+        let mut tx = if $mysql {
+            connection.begin().await.map_err(query_error)?
+        } else {
+            // One constant simple-query round trip, same read-only/timeout contract.
+            connection
+                .begin_with("BEGIN READ ONLY; SET LOCAL statement_timeout = '15s'")
                 .await
-                .map_err(query_error)?;
-            sqlx::query("SET LOCAL statement_timeout = '15s'")
-                .execute(&mut *tx)
-                .await
-                .map_err(query_error)?;
-        }
+                .map_err(query_error)?
+        };
         let mut output = Output::default();
         let mut bytes = 0usize;
         {
@@ -927,6 +925,10 @@ mod tests {
     async fn local_adapters() {
         for kind in ["mysql", "pg"] {
             let session = open_session(fixture_config(kind)).await.unwrap();
+            if kind == "pg" {
+                let settings = fixture_run(&session, "query", "SELECT current_setting('transaction_read_only'), current_setting('statement_timeout')", "").await.unwrap();
+                assert_eq!(settings.rows[0], vec![json!("on"), json!("15s")]);
+            }
             let out = fixture_run(
                 &session,
                 "query",

@@ -3,6 +3,28 @@ import ImageIO
 import SwiftUI
 import ToolCore
 
+/// NSHostingView's image/gesture hit regions can differ from AppKit coordinates
+/// under a scaled ancestor. Entrances have native targets; resolve those by their
+/// actual visible bounds instead of the decorative SwiftUI subtree.
+@MainActor final class LauncherHostingView: NSHostingView<LauncherView> {
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let local = convert(point, from: superview)
+    guard !isHiddenOrHasHiddenAncestor, bounds.contains(local) else { return nil }
+    func target(in view: NSView) -> NSView? {
+      guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+      if let button = view as? HitButton {
+        let p = button.convert(local, from: self)
+        if button.bounds.contains(p) && button.visibleRect.contains(p) { return button }
+      }
+      for child in view.subviews.reversed() {
+        if let found = target(in: child) { return found }
+      }
+      return nil
+    }
+    return target(in: self)
+  }
+}
+
 /// A finite, shared set of decoded entrance images. Resource I/O and decoding stay off the UI thread.
 @MainActor final class LauncherArtwork: ObservableObject {
   @Published private(set) var images: [String: CGImage] = [:]
@@ -88,13 +110,9 @@ import ToolCore
   let color: Color
   let action: () -> Void
   @State private var hovered = false
-  @FocusState private var focused: Bool
+  @State private var focused = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var body: some View {
-    Button {
-      hovered = false
-      action()
-    } label: {
       GeometryReader { geometry in
         ZStack(alignment: .bottomLeading) {
           color
@@ -102,6 +120,7 @@ import ToolCore
             Image(decorative: image, scale: 1)
               .resizable().scaledToFill()
               .frame(width: geometry.size.width, height: geometry.size.height)
+              .allowsHitTesting(false)
           }
           Color.black.opacity(hovered || focused ? 0.045 : 0)
           if focused {
@@ -116,12 +135,20 @@ import ToolCore
           }
           .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
       }
-    }
-    .buttonStyle(.plain).writingCursor(.clickable).focused($focused)
+      .contentShape(Rectangle())
+      .clipped()
+      .allowsHitTesting(false)
+      .overlay {
+        // The image is decorative. A single native target owns exactly this card,
+        // independent of scaledToFill image extent and SwiftUI label hit regions.
+        ActionTarget(label: label, onFocusChange: { focused = $0 }) {
+          hovered = false
+          action()
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    .writingCursor(.clickable)
     .onHover { hovered = $0 }
     .onDisappear { hovered = false }
     .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: hovered)
-    .accessibilityLabel(label)
-    .accessibilityHint("打开工作区")
   }
 }

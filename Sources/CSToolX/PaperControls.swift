@@ -406,17 +406,25 @@ final class PaperSelect: PaperButton {
   private let id = UUID()
   private let panel: CursorSheetWindow
   private var copyText = ""
-  static func show(title: String, text: String, window: NSWindow?, detail: Bool = false, copyable: Bool = false) {
-    let dialog = PaperDialog(title: title, text: text, detail: detail, copyable: copyable)
+  private var refreshAction: (() -> Void)?
+  static func show(title: String, text: String, window: NSWindow?, detail: Bool = false, copyable: Bool = false, refresh: (() -> Void)? = nil) {
+    let dialog = PaperDialog(title: title, text: text, detail: detail, copyable: copyable, refreshable: refresh != nil)
+    dialog.refreshAction = refresh
     visible[dialog.id] = dialog
     if let window, window.attachedSheet == nil {
-      window.beginSheet(dialog.panel)
+      window.beginSheet(dialog.panel) { response in
+        if response.rawValue == 1001 {
+          // AppKit may invoke completion before clearing attachedSheet; re-open
+          // on the next main-actor turn, after the old sheet is fully detached.
+          Task { @MainActor in refresh?() }
+        }
+      }
     } else {
       dialog.panel.center()
       dialog.panel.makeKeyAndOrderFront(nil)
     }
   }
-  private init(title: String, text: String, detail: Bool, copyable: Bool) {
+  private init(title: String, text: String, detail: Bool, copyable: Bool, refreshable: Bool) {
     panel = CursorSheetWindow(
       contentRect: NSRect(x: 0, y: 0, width: detail ? 680 : 460, height: detail ? 420 : 230),
       styleMask: [.borderless], backing: .buffered, defer: false)
@@ -452,7 +460,10 @@ final class PaperSelect: PaperButton {
     close.keyEquivalent = "\u{1b}"
     let copy = Theme.button("复制", target: self, action: #selector(copyContent))
     copy.isHidden = !copyable
-    let footer = Theme.stack([NSView(), copy, close], vertical: false)
+    let refresh = Theme.button("刷新", target: self, action: #selector(refreshContent))
+    refresh.toolTip = "跳过会话缓存，重新读取数据库中的表结构"
+    refresh.isHidden = !refreshable
+    let footer = Theme.stack([NSView(), refresh, copy, close], vertical: false)
     footer.detachesHiddenViews = true
     let root = Theme.stack(
       [Theme.label(title, size: 19, weight: .medium), scroll, footer], spacing: 14)
@@ -471,6 +482,12 @@ final class PaperSelect: PaperButton {
   @objc private func copyContent() {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(copyText, forType: .string)
+  }
+  @objc private func refreshContent() {
+    guard let parent = panel.sheetParent, refreshAction != nil else { return }
+    parent.endSheet(panel, returnCode: NSApplication.ModalResponse(rawValue: 1001))
+    panel.orderOut(nil)
+    Self.visible[id] = nil
   }
 }
 

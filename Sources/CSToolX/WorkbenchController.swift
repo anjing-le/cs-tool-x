@@ -210,7 +210,7 @@ final class WorkbenchController: NSWindowController {
     header.isHidden = true
     headerHeight.constant = 0
     if homeHost == nil {
-      homeHost = NSHostingView(rootView: LauncherView { [weak self] in self?.showModule($0) })
+      homeHost = LauncherHostingView(rootView: LauncherView { [weak self] in self?.showModule($0) })
     }
     display(homeHost!, in: body)
   }
@@ -467,6 +467,11 @@ final class WorkbenchController: NSWindowController {
         let group = connectionChoices.first(where: { $0.id == id })
       else { return }
       if index == 1 || index == 2 {
+        if index == 2 {
+          for workspace in dataViews.values where ConnectionIdentity(workspace.profile).id == id {
+            workspace.invalidateDDLCache()
+          }
+        }
         guard var node = navigator.selectedNode ?? navigator.root(id) else { return }
         if index == 2, !node.expandable, let parentID = node.parentID,
           let parent = navigator.node(parentID)

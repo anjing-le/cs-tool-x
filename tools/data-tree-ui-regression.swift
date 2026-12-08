@@ -3,8 +3,27 @@ import Foundation
 import ToolCore
 
 @main struct DataTreeRegression {
-  @MainActor static func main() throws {
+  @MainActor static func main() {
     _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+    var finished = false
+    Task { @MainActor in
+      do { try await runChecks() }
+      catch { fatalError("Data component check failed: \(error)") }
+      finished = true
+      NSApp.stop(nil)
+      let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+        timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)!
+      NSApp.postEvent(wake, atStart: true)
+    }
+    NSApp.run()
+    precondition(finished, "AppKit run loop must not exit before async DDL checks finish")
+  }
+  @MainActor static func runChecks() async throws {
+    _ = NSApplication.shared
+    let applicationDelegate = ComponentApplicationDelegate()
+    NSApp.delegate = applicationDelegate
+    defer { withExtendedLifetime(applicationDelegate) {} }
     NSApp.setActivationPolicy(.prohibited)
     var first = ConnectionProfile(kind: .pg)
     first.host = "fixture.invalid"
@@ -273,6 +292,81 @@ import ToolCore
         "Rendered local grouped configuration offscreen: \(groups.count) roots / \(actual.count) original records"
       )
     }
+    let refreshWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    refreshWindow.isReleasedWhenClosed = false
+    var refreshed = false
+    PaperDialog.show(title: "Fixture DDL", text: "CREATE TABLE fixture(id integer);", window: refreshWindow,
+      detail: true, copyable: true, refresh: { refreshed = refreshWindow.attachedSheet == nil })
+    let sheet = refreshWindow.attachedSheet!
+    let refreshButton = descendants(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "刷新" }!
+    refreshButton.performClick(nil)
+    for _ in 0..<80 {
+      if refreshed { break }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    precondition(refreshed, "Refresh callback runs only after the old DDL sheet has ended")
+    print("DDL refresh sheet lifecycle passed"); fflush(stdout)
+    refreshWindow.orderOut(nil)
+    let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("ddl-ui-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: fixture) }
+    let fake = fixture.appendingPathComponent("engine.py")
+    let counter = fixture.appendingPathComponent("count")
+    let script = """
+    #!/usr/bin/python3
+    import json,sys,time
+    from pathlib import Path
+    count=0
+    for line in sys.stdin:
+      r=json.loads(line);action=r.get('params',{}).get('action','')
+      if action=='ddl':
+        count+=1;Path(\(String(reflecting: counter.path))).write_text(str(count));time.sleep(0.04)
+      out={'columns':['ddl'] if action=='ddl' else ['id'],'rows':[['CREATE TABLE fixture(id integer);']] if action=='ddl' else [['1']],'elapsedMs':1,'truncated':False,'note':'fixture'}
+      print(json.dumps({'id':r['id'],'ok':True,'result':out}),flush=True)
+    """
+    try Data(script.utf8).write(to: fake)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fake.path)
+    let fixtureEngine = EngineClient(executable: fake)
+    let ddlWorkspace = DataWorkspace(profile: first, sessionID: "fixture", elapsed: 0, engine: fixtureEngine)
+    refreshWindow.contentView = ddlWorkspace
+    ddlWorkspace.preview([.string("public"), .string("fixture")])
+    func waitFor(_ condition: () -> Bool) async throws {
+      for _ in 0..<150 {
+        if condition() { return }
+        try await Task.sleep(nanoseconds: 10_000_000)
+      }
+      preconditionFailure("DDL fixture state did not complete")
+    }
+    try await waitFor { !ddlWorkspace.busy }
+    print("DDL preview loaded"); fflush(stdout)
+    let openDDL = descendants(ddlWorkspace).compactMap { $0 as? NSButton }.first { $0.title == "DDL" }!
+    func dialogButton(_ title: String) -> NSButton {
+      descendants(refreshWindow.attachedSheet!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }!
+    }
+    openDDL.performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet != nil }
+    precondition((try? String(contentsOf: counter, encoding: .utf8)) == "1")
+    print("DDL first read passed"); fflush(stdout)
+    dialogButton("关闭").performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet == nil }
+    openDDL.performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet != nil }
+    precondition((try? String(contentsOf: counter, encoding: .utf8)) == "1", "Reopening DDL makes no engine request")
+    print("DDL cache hit passed"); fflush(stdout)
+    dialogButton("刷新").performClick(nil)
+    try await waitFor { (try? String(contentsOf: counter, encoding: .utf8)) == "2" && refreshWindow.attachedSheet != nil }
+    dialogButton("关闭").performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet == nil }
+    ddlWorkspace.invalidateDDLCache()
+    openDDL.performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet != nil }
+    precondition((try? String(contentsOf: counter, encoding: .utf8)) == "3", "Directory refresh invalidates cached DDL")
+    dialogButton("关闭").performClick(nil)
+    try await waitFor { refreshWindow.attachedSheet == nil }
+    await fixtureEngine.stop()
+    refreshWindow.orderOut(nil)
+    print("PASS: actual DDL workspace reopens with zero engine requests, explicit refresh and metadata invalidation each reread; isolated fake engine, no remote I/O")
     print(
       "PASS: actual AppKit navigator grouping, four-level expansion, row construction, expansion retention, disconnect invalidation and original-record preservation (offscreen; no live-app interaction)"
     )
@@ -284,4 +378,9 @@ import ToolCore
   var selections = 0
   var expanded = false
   @objc func open() { opens += 1; expanded.toggle() }
+}
+
+@MainActor final class ComponentApplicationDelegate: NSObject, NSApplicationDelegate {
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateCancel }
 }
