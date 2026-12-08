@@ -308,7 +308,7 @@ import ToolCore
     for line in sys.stdin:
       r=json.loads(line);action=r.get('params',{}).get('action','')
       if action=='ddl':
-        count+=1;Path(\(String(reflecting: counter.path))).write_text(str(count));time.sleep(0.15)
+        count+=1;Path(\(String(reflecting: counter.path))).write_text(str(count));time.sleep(0.5 if 'slow' in r.get('params',{}).get('target','') else 0.15)
         if count==3:
           print(json.dumps({'id':r['id'],'ok':False,'error':'fixture refresh failed'}),flush=True);continue
       out={'columns':['ddl'] if action=='ddl' else ['id'],'rows':[['CREATE TABLE fixture(id integer); -- '+str(count)]] if action=='ddl' else [['1']],'elapsedMs':1,'truncated':False,'note':'fixture'}
@@ -371,6 +371,13 @@ import ToolCore
     ddlWorkspace.invalidateDDLCache()
     try await waitFor { count() == 7 && refresh.isEnabled }
     precondition(text.string.contains("-- 7"), "A pre-invalidation reply cannot restore stale cache; one latest request follows")
+    ddlWorkspace.prefetchDDL([.string("public"), .string("slow")])
+    try await waitFor { count() == 8 }
+    refresh.performClick(nil)
+    ddlWorkspace.prefetchDDL([.string("public"), .string("distractor")])
+    try await waitFor { count() == 9 && refresh.isEnabled }
+    try await Task.sleep(nanoseconds: 300_000_000)
+    precondition(count() == 9 && text.string.contains("-- 9"), "Background selection cannot replace an explicit pending refresh")
     precondition(draft.string == "SELECT 42 AS preserved_draft", "DDL does not replace query drafts")
     await fixtureEngine.stop()
     refreshWindow.orderOut(nil)

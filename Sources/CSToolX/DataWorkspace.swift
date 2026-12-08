@@ -13,7 +13,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   private var ddlRequestID: UUID?
   private var ddlLoadingTarget: String?
   private var ddlLoadingEpoch: Int?
-  private var ddlPending: (target: String, force: Bool)?
+  private var ddlPending: (target: String, force: Bool, background: Bool)?
   private var ddlDebounce: Task<Void, Never>?
   private var ddlMode = false
   private let ddlScroll = NSTextView.scrollableTextView()
@@ -330,7 +330,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   private var ddlFailure: (target: String, message: String)?
   func cancelScheduledDDL() {
     ddlDebounce?.cancel(); ddlDebounce = nil
-    ddlPending = nil
+    if ddlPending?.background == true { ddlPending = nil }
   }
   /// Selection never connects, opens data, or scans siblings. Latest selection only.
   func prefetchDDL(_ row: [JSONValue]) {
@@ -344,7 +344,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
       do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
       guard let self, !Task.isCancelled, generation == ddlGeneration else { return }
       ddlDebounce = nil
-      requestDDL(target: target, force: false)
+      requestDDL(target: target, force: false, background: true)
     }
   }
   @objc private func showDDL() {
@@ -382,16 +382,17 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     ddlRefresh.isEnabled = !loading
     ddlCopy.isEnabled = !text.isEmpty
   }
-  private func requestDDL(target: String?, force: Bool) {
+  private func requestDDL(target: String?, force: Bool, background: Bool = false) {
     guard let target else { return }
     if !force, ddlCache.snapshot(for: target)?.isFresh == true { renderDDL(); return }
     if ddlLoadingTarget == target, ddlLoadingEpoch == ddlCacheEpoch { renderDDL(); return }
-    ddlPending = (target, force)
+    if background, ddlPending?.background == false { return }
+    ddlPending = (target, force, background)
     drainDDL()
     renderDDL()
   }
   private func drainDDL() {
-    guard !busy, ddlRequestID == nil, let wanted = ddlPending else { return }
+    guard !busy, pendingPreview == nil, ddlRequestID == nil, let wanted = ddlPending else { return }
     ddlPending = nil
     if !wanted.force, ddlCache.snapshot(for: wanted.target)?.isFresh == true { renderDDL(); return }
     let requestID = UUID(), epoch = ddlCacheEpoch
