@@ -10,6 +10,17 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   private var ddlTarget: String?
   private var ddlTask: Task<Void, Never>?
   private var ddlGeneration = 0
+  private var ddlRequestID: UUID?
+  private var ddlLoadingTarget: String?
+  private var ddlLoadingEpoch: Int?
+  private var ddlPending: (target: String, force: Bool)?
+  private var ddlDebounce: Task<Void, Never>?
+  private var ddlMode = false
+  private let ddlScroll = NSTextView.scrollableTextView()
+  private var ddlText: NSTextView { ddlScroll.documentView as! NSTextView }
+  private let ddlState = Theme.label("", size: 11, muted: true)
+  private var ddlRefresh: NSButton!
+  private var ddlCopy: NSButton!
   private var ddlCache = DDLCache()
   private var ddlButton: NSButton!
   private let editor: NSTextView
@@ -88,9 +99,26 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     resultFilter.setAccessibilityLabel("筛选当前结果")
     ddlButton = Theme.button("DDL", target: self, action: #selector(showDDL))
     ddlButton.setAccessibilityLabel("查看当前表 DDL")
-    ddlButton.toolTip = "查看表结构；5 分钟会话缓存；按住 Option 点击重新读取，不写入磁盘"
+    ddlButton.toolTip = "查看已预读的表结构；已有内容立即展示，过期后后台更新"
     ddlButton.isHidden = true
-    let resultBar = Theme.stack([resultFilter, status, ddlButton, NSView(), nextButton], vertical: false)
+    ddlRefresh = PaperIconButton(symbol: "arrow.clockwise", label: "刷新当前表结构", target: self, action: #selector(refreshDDL))
+    ddlCopy = PaperIconButton(symbol: "doc.on.doc", label: "复制当前表结构", target: self, action: #selector(copyDDL))
+    ddlText.isEditable = false
+    ddlText.isRichText = false
+    ddlText.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+    ddlText.textColor = Theme.ink
+    ddlText.backgroundColor = Theme.paper
+    ddlText.textContainerInset = NSSize(width: 12, height: 12)
+    ddlText.setAccessibilityLabel("DDL 内容")
+    ddlScroll.documentView = ddlText
+    ddlScroll.hasVerticalScroller = true
+    ddlScroll.autohidesScrollers = true
+    ddlScroll.drawsBackground = false
+    ddlScroll.isHidden = true
+    ddlState.setAccessibilityLabel("DDL 状态")
+    ddlState.lineBreakMode = .byTruncatingTail
+    ddlState.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let resultBar = Theme.stack([resultFilter, status, ddlButton, ddlRefresh, ddlCopy, ddlState, NSView(), nextButton], vertical: false)
     resultBar.detachesHiddenViews = true
     resultFilter.widthAnchor.constraint(equalToConstant: 220).isActive = true
     errorLabel.textColor = NSColor(srgbRed: 0.65, green: 0.39, blue: 0.30, alpha: 1)
@@ -99,13 +127,13 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     let root = Theme.stack(
       [
         toolbar, targetField, scroll, errorLabel, resultBar,
-        results.scroll, note,
+        results.scroll, ddlScroll, note,
       ], spacing: 12)
     root.alignment = .leading
     root.detachesHiddenViews = true
     Theme.pin(root, to: self, inset: 16)
     for view in [
-      toolbar, targetField, scroll, errorLabel, resultBar, results.scroll, note,
+      toolbar, targetField, scroll, errorLabel, resultBar, results.scroll, ddlScroll, note,
     ] {
       view.translatesAutoresizingMaskIntoConstraints = false
       view.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
@@ -113,6 +141,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     scroll.heightAnchor.constraint(equalToConstant: profile.kind == .redis ? 100 : 170).isActive =
       true
     results.scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+    ddlScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
     results.onActivate = { [weak self] row, col in self?.activate(row: row, column: col) }
     setQueryMode(true)
   }
@@ -162,6 +191,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     context.toolTip = context.stringValue
     if profile.kind == .es { targetField.stringValue = target }
     perform(action: "preview", text: editor.string, target: target)
+    prefetchDDL(row)
   }
   private func setBusy(_ value: Bool) {
     busy = value
@@ -172,7 +202,8 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
       button?.isEnabled = !value
     }
     status.stringValue = value ? "等待响应…" : ""
-    ddlButton?.isEnabled = !value && ddlTask == nil && ddlTarget != nil
+    ddlButton?.isEnabled = ddlTarget != nil
+    if !value { drainDDL() }
   }
   private func perform(action: String, text: String, target: String? = nil, cursor: String = "0") {
     guard !busy else { return }
@@ -244,80 +275,156 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
   }
   func showQuery() { setQueryMode(true) }
   private func setQueryMode(_ query: Bool) {
-    if query { cancelDDL() }
+    ddlMode = false
     queryMode = query
-    browseButton?.selected = !query
-    queryButton?.selected = query
-    editorScroll.isHidden = !query
-    targetField.isHidden = !query || profile.kind != .es
-    runButton?.isHidden = !query
-    historyButton?.isHidden = !query
-    ddlButton?.isHidden = query || ddlTarget == nil
+    updateDDLVisibility()
+  }
+  private func updateDDLVisibility() {
+    browseButton?.selected = !queryMode && !ddlMode
+    queryButton?.selected = queryMode
+    (ddlButton as? PaperButton)?.selected = ddlMode
+    editorScroll.isHidden = !queryMode
+    targetField.isHidden = !queryMode || profile.kind != .es
+    runButton?.isHidden = !queryMode
+    historyButton?.isHidden = !queryMode
+    ddlButton?.isHidden = queryMode || ddlTarget == nil
+    ddlRefresh?.isHidden = !ddlMode
+    ddlCopy?.isHidden = !ddlMode
+    ddlState.isHidden = !ddlMode
+    ddlScroll.isHidden = !ddlMode
+    results.scroll.isHidden = ddlMode
+    resultFilter.isHidden = ddlMode
+    status.isHidden = ddlMode
+    note.isHidden = ddlMode || note.stringValue.isEmpty
+    if ddlMode { renderDDL() }
   }
   override func viewWillMove(toWindow newWindow: NSWindow?) {
-    if newWindow == nil { cancelDDL() }
+    if newWindow == nil { pauseDDL() }
     super.viewWillMove(toWindow: newWindow)
   }
-  private func cancelDDL() {
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil, ddlMode { renderDDL(); requestDDL(target: ddlTarget, force: false) }
+  }
+  // Cancel queued work and old presentation, but keep the single in-flight
+  // read until response/engine deadline; Task cancellation is not DB cancellation.
+  func pauseDDL() {
+    ddlDebounce?.cancel(); ddlDebounce = nil
+    ddlPending = nil
     ddlGeneration += 1
-    ddlTask?.cancel()
-    ddlTask = nil
-    ddlButton?.title = "DDL"
-    ddlButton?.isEnabled = !busy && ddlTarget != nil
   }
-  func invalidateDDLCache() { ddlCache.removeAll(); cancelDDL() }
-  @objc private func showDDL() {
-    if NSApp.currentEvent?.modifierFlags.contains(.option) == true { refreshDDL() }
-    else { loadDDL(force: false) }
+  private func cancelDDL() {
+    pauseDDL()
+    ddlMode = false
+    ddlText.string = ""
+    ddlState.stringValue = ""
   }
-  func refreshDDL() { loadDDL(force: true) }
-  private func presentDDL(_ text: String, name: String, parent: NSWindow, target: String, generation: Int) {
-    PaperDialog.show(title: "DDL · " + name, text: text, window: parent, detail: true, copyable: true)
+  func invalidateDDLCache() {
+    ddlCache.removeAll()
+    // Replies from before explicit invalidation must not repopulate the cache.
+    ddlCacheEpoch += 1
+    pauseDDL()
+    if ddlMode { requestDDL(target: ddlTarget, force: true) }
   }
-  private func loadDDL(force: Bool) {
-    guard !busy, ddlTask == nil, let target = ddlTarget,
-      let parent = window, parent.attachedSheet == nil else { return }
-    onInteraction?()
+  private var ddlCacheEpoch = 0
+  private var ddlFailure: (target: String, message: String)?
+  func cancelScheduledDDL() {
+    ddlDebounce?.cancel(); ddlDebounce = nil
+    ddlPending = nil
+  }
+  /// Selection never connects, opens data, or scans siblings. Latest selection only.
+  func prefetchDDL(_ row: [JSONValue]) {
+    cancelScheduledDDL()
+    guard profile.kind == .pg || profile.kind == .mysql, row.count >= 2,
+      let data = try? JSONEncoder().encode([row[0].text, row[1].text]),
+      let target = String(data: data, encoding: .utf8) else { return }
+    if ddlCache.snapshot(for: target)?.isFresh == true { return }
     let generation = ddlGeneration
-    let name = context.stringValue
-    if force { ddlCache.remove(target) }
-    if let cached = ddlCache.value(for: target) {
-      presentDDL(cached, name: name, parent: parent, target: target, generation: generation)
-      return
+    ddlDebounce = Task { [weak self] in
+      do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+      guard let self, !Task.isCancelled, generation == ddlGeneration else { return }
+      ddlDebounce = nil
+      requestDDL(target: target, force: false)
     }
-    ddlButton.title = "读取中…"
-    ddlButton.isEnabled = false
-    ddlTask = Task { [weak self] in
-      guard let self else { return }
-      var completed = false
-      defer {
-        if !completed, generation == ddlGeneration {
-          ddlTask = nil
-          ddlButton.title = "DDL"
-          ddlButton.isEnabled = !busy && ddlTarget != nil
-        }
-      }
+  }
+  @objc private func showDDL() {
+    guard ddlTarget != nil else { return }
+    onInteraction?()
+    queryMode = false
+    ddlMode = true
+    cancelScheduledDDL()
+    updateDDLVisibility()
+    requestDDL(target: ddlTarget, force: false)
+  }
+  @objc func refreshDDL() {
+    guard ddlMode else { return }
+    onInteraction?()
+    cancelScheduledDDL()
+    requestDDL(target: ddlTarget, force: true)
+  }
+  @objc private func copyDDL() {
+    guard !ddlText.string.isEmpty else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(ddlText.string, forType: .string)
+  }
+  private func renderDDL() {
+    guard ddlMode, window != nil, let target = ddlTarget else { return }
+    let snapshot = ddlCache.snapshot(for: target)
+    let text = snapshot?.text ?? ""
+    if ddlText.string != text { ddlText.string = text }
+    let loading = ddlLoadingTarget == target || ddlPending?.target == target
+    if loading { ddlState.stringValue = text.isEmpty ? "读取中…" : "更新中…" }
+    else if let failure = ddlFailure, failure.target == target {
+      ddlState.stringValue = (text.isEmpty ? "读取失败：" : "缓存 · 更新失败：") + failure.message
+    } else if let snapshot { ddlState.stringValue = snapshot.isFresh ? "" : "缓存 · 待更新" }
+    else { ddlState.stringValue = "" }
+    ddlState.toolTip = ddlState.stringValue
+    ddlRefresh.isEnabled = !loading
+    ddlCopy.isEnabled = !text.isEmpty
+  }
+  private func requestDDL(target: String?, force: Bool) {
+    guard let target else { return }
+    if !force, ddlCache.snapshot(for: target)?.isFresh == true { renderDDL(); return }
+    if ddlLoadingTarget == target, ddlLoadingEpoch == ddlCacheEpoch { renderDDL(); return }
+    ddlPending = (target, force)
+    drainDDL()
+    renderDDL()
+  }
+  private func drainDDL() {
+    guard !busy, ddlRequestID == nil, let wanted = ddlPending else { return }
+    ddlPending = nil
+    if !wanted.force, ddlCache.snapshot(for: wanted.target)?.isFresh == true { renderDDL(); return }
+    let requestID = UUID(), epoch = ddlCacheEpoch
+    ddlRequestID = requestID
+    ddlLoadingTarget = wanted.target
+    ddlLoadingEpoch = epoch
+    ddlFailure = nil
+    renderDDL()
+    let engine = engine, sessionID = sessionID
+    // Network/decoding stay outside the UI executor; one request per workspace.
+    ddlTask = Task.detached(priority: .utility) { [weak self] in
+      let result: Result<String, Error>
       do {
-        let response = try await engine.run(id: sessionID, action: "ddl", text: "", target: target)
-        guard !Task.isCancelled, generation == ddlGeneration, window === parent,
-          parent.attachedSheet == nil else { return }
-        guard !response.truncated, let ddl = response.rows.first?.first?.text else {
+        let response = try await engine.run(id: sessionID, action: "ddl", text: "", target: wanted.target)
+        guard !response.truncated, let text = response.rows.first?.first?.text else {
           throw CocoaError(.fileReadCorruptFile)
         }
-        let text = "-- " + response.note + "\n\n" + ddl
-        ddlCache.insert(text, for: target)
-        // Complete the request before presenting AppKit's sheet. Sheet setup
-        // can re-enter the event loop; reopening/refreshing must see idle state.
-        ddlTask = nil
-        ddlButton.title = "DDL"
-        ddlButton.isEnabled = !busy && ddlTarget != nil
-        completed = true
-        presentDDL(text, name: name, parent: parent, target: target, generation: generation)
-      } catch {
-        guard !Task.isCancelled, generation == ddlGeneration, window === parent else { return }
-        Theme.error(error, window: parent)
+        result = .success("-- " + response.note + "\n\n" + text)
+      } catch { result = .failure(error) }
+      await self?.finishDDL(result, target: wanted.target, requestID: requestID, epoch: epoch)
+    }
+  }
+  private func finishDDL(_ result: Result<String, Error>, target: String, requestID: UUID, epoch: Int) {
+    guard ddlRequestID == requestID else { return }
+    ddlRequestID = nil; ddlLoadingTarget = nil; ddlLoadingEpoch = nil; ddlTask = nil
+    if epoch == ddlCacheEpoch {
+      switch result {
+      case .success(let text): ddlCache.insert(text, for: target)
+      case .failure(let error): ddlFailure = (target, error.localizedDescription)
       }
     }
+    renderDDL()
+    drainDDL()
   }
   @objc private func selectBrowse() {
     onInteraction?()
@@ -359,6 +466,7 @@ final class DataWorkspace: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     guard !busy else { return }
     cancelDDL()
     ddlCache.removeAll()
+    ddlCacheEpoch += 1
     setBusy(true)
     Task { [weak self] in
       guard let self else { return }

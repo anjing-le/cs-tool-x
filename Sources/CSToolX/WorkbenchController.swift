@@ -206,6 +206,7 @@ final class WorkbenchController: NSWindowController {
     toolboxView?.pause()
     textWorkspace?.pause()
     openGate.navigate()
+    dataViews.values.forEach { $0.pauseDDL() }
     selectedModule = nil
     header.isHidden = true
     headerHeight.constant = 0
@@ -216,6 +217,7 @@ final class WorkbenchController: NSWindowController {
   }
   private func showModule(_ module: ToolModule) { navigate(.module(module)) }
   private func renderModule(_ module: ToolModule, toolID: String? = nil) {
+    if module != .data { dataViews.values.forEach { $0.pauseDDL() } }
     if module != .git { gitView?.pause() }
     if module != .utilities { toolboxView?.pause() }
     if module != .text { textWorkspace?.pause() }
@@ -551,7 +553,11 @@ final class WorkbenchController: NSWindowController {
 
 extension WorkbenchController {
   private func selectedTreeNode(_ node: DataTreeNode) {
-    // Selection does not connect or replace the current editor.
+    // Selection only warms metadata for the latest table in an existing session.
+    dataViews.values.forEach { $0.cancelScheduledDDL() }
+    guard selectedModule == .data, node.kind == .table, let profile = node.profile,
+      let workspace = dataViews[profile.id], workspace.profile == profile else { return }
+    workspace.prefetchDDL(node.object)
   }
   private func expandedTreeNode(_ node: DataTreeNode) {
     guard !node.loaded, !node.loading else { return }

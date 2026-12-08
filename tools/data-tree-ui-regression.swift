@@ -224,8 +224,8 @@ import ToolCore
     let ddlButton = descendants(workspace).compactMap { $0 as? NSButton }.first { $0.title == "DDL" }!
     precondition(ddlButton.isHidden, "Query without a selected table does not offer unrelated DDL")
     workspace.preview([.string("public"), .string("sample")])
-    precondition(!ddlButton.isHidden && !ddlButton.isEnabled,
-      "Table preview offers DDL at the result bar but disables it while data is loading")
+    precondition(!ddlButton.isHidden && ddlButton.isEnabled,
+      "DDL can open its loading state without waiting for table data")
     editor.string = "SELECT 42 AS draft"
     descendants(workspace).compactMap { $0 as? NSButton }.first { $0.title == "数据" }!.performClick(
       nil)
@@ -292,7 +292,7 @@ import ToolCore
         "Rendered local grouped configuration offscreen: \(groups.count) roots / \(actual.count) original records"
       )
     }
-    let refreshWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 500),
+    let refreshWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1000, height: 650),
       styleMask: [.borderless], backing: .buffered, defer: false)
     refreshWindow.isReleasedWhenClosed = false
     let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("ddl-ui-" + UUID().uuidString)
@@ -308,8 +308,10 @@ import ToolCore
     for line in sys.stdin:
       r=json.loads(line);action=r.get('params',{}).get('action','')
       if action=='ddl':
-        count+=1;Path(\(String(reflecting: counter.path))).write_text(str(count));time.sleep(0.04)
-      out={'columns':['ddl'] if action=='ddl' else ['id'],'rows':[['CREATE TABLE fixture(id integer);']] if action=='ddl' else [['1']],'elapsedMs':1,'truncated':False,'note':'fixture'}
+        count+=1;Path(\(String(reflecting: counter.path))).write_text(str(count));time.sleep(0.15)
+        if count==3:
+          print(json.dumps({'id':r['id'],'ok':False,'error':'fixture refresh failed'}),flush=True);continue
+      out={'columns':['ddl'] if action=='ddl' else ['id'],'rows':[['CREATE TABLE fixture(id integer); -- '+str(count)]] if action=='ddl' else [['1']],'elapsedMs':1,'truncated':False,'note':'fixture'}
       print(json.dumps({'id':r['id'],'ok':True,'result':out}),flush=True)
     """
     try Data(script.utf8).write(to: fake)
@@ -319,44 +321,60 @@ import ToolCore
     refreshWindow.contentView = ddlWorkspace
     ddlWorkspace.preview([.string("public"), .string("fixture")])
     func waitFor(_ condition: () -> Bool) async throws {
-      for _ in 0..<150 {
+      for _ in 0..<300 {
         if condition() { return }
         try await Task.sleep(nanoseconds: 10_000_000)
       }
       preconditionFailure("DDL fixture state did not complete")
     }
+    func count() -> Int { Int((try? String(contentsOf: counter, encoding: .utf8)) ?? "0") ?? 0 }
     try await waitFor { !ddlWorkspace.busy }
-    print("DDL preview loaded"); fflush(stdout)
-    let openDDL = descendants(ddlWorkspace).compactMap { $0 as? NSButton }.first { $0.title == "DDL" }!
-    func dialogButton(_ title: String) -> NSButton {
-      descendants(refreshWindow.attachedSheet!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }!
-    }
+    precondition(descendants(ddlWorkspace).compactMap { $0 as? NSTableView }.contains { $0.numberOfRows == 1 }, "Rows display independently of metadata preloading")
+    precondition(count() <= 1, "No bulk metadata scan on preview")
+    let views = descendants(ddlWorkspace)
+    let openDDL = views.compactMap { $0 as? NSButton }.first { $0.title == "DDL" }!
+    let text = views.compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "DDL 内容" }!
+    let state = views.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "DDL 状态" }!
+    let refresh = views.compactMap { $0 as? NSButton }.first { $0.toolTip == "刷新当前表结构" }!
+    let draft = views.compactMap { $0 as? NSTextView }.first { $0.isEditable }!
+    draft.string = "SELECT 42 AS preserved_draft"
+    try await waitFor { count() == 1 }
     openDDL.performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet != nil }
-    precondition((try? String(contentsOf: counter, encoding: .utf8)) == "1")
-    precondition(openDDL.title == "DDL" && openDDL.isEnabled, "Request completes before sheet presentation, including optimized builds")
-    print("DDL first read passed"); fflush(stdout)
-    dialogButton("关闭").performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet == nil }
+    try await waitFor { text.string.contains("-- 1") }
+    precondition(refreshWindow.attachedSheet == nil && !text.enclosingScrollView!.isHidden, "DDL is inline, never modal")
+    precondition(count() == 1, "Opening during prefetch coalesces with the same request")
+    let original = text.string
+    views.compactMap { $0 as? NSButton }.first { $0.title == "数据" }!.performClick(nil)
     openDDL.performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet != nil }
-    precondition((try? String(contentsOf: counter, encoding: .utf8)) == "1", "Reopening DDL makes no engine request")
-    print("DDL cache hit passed"); fflush(stdout)
-    dialogButton("关闭").performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet == nil }
-    ddlWorkspace.refreshDDL()
-    try await waitFor { (try? String(contentsOf: counter, encoding: .utf8)) == "2" && refreshWindow.attachedSheet != nil }
-    dialogButton("关闭").performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet == nil }
+    precondition(text.string == original && count() == 1, "Warm DDL opens synchronously with zero new requests")
+    refresh.performClick(nil)
+    precondition(text.string == original, "Refresh keeps previous content visible")
+    try await waitFor { count() == 2 && refresh.isEnabled }
+    precondition(text.string.contains("-- 2"))
+    refresh.performClick(nil)
+    try await waitFor { count() == 3 && refresh.isEnabled }
+    precondition(text.string.contains("-- 2") && state.stringValue.contains("更新失败"), "Failure retains old DDL and exposes a retry")
+    refresh.performClick(nil)
+    try await waitFor { count() == 4 && refresh.isEnabled }
+    precondition(text.string.contains("-- 4") && state.stringValue.isEmpty)
+    ddlWorkspace.prefetchDDL([.string("public"), .string("a")])
+    ddlWorkspace.prefetchDDL([.string("public"), .string("b")])
+    ddlWorkspace.prefetchDDL([.string("public"), .string("c")])
+    try await waitFor { count() == 5 }
+    try await Task.sleep(nanoseconds: 200_000_000)
+    precondition(count() == 5 && text.string.contains("-- 4"), "Rapid selection reads only the last table and does not replace open content")
+    ddlWorkspace.prefetchDDL([.string("public"), .string("cancelled")])
+    ddlWorkspace.pauseDDL()
+    try await Task.sleep(nanoseconds: 350_000_000)
+    precondition(count() == 5, "Leaving cancels scheduled preloading")
+    refresh.performClick(nil)
     ddlWorkspace.invalidateDDLCache()
-    openDDL.performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet != nil }
-    precondition((try? String(contentsOf: counter, encoding: .utf8)) == "3", "Directory refresh invalidates cached DDL")
-    dialogButton("关闭").performClick(nil)
-    try await waitFor { refreshWindow.attachedSheet == nil }
+    try await waitFor { count() == 7 && refresh.isEnabled }
+    precondition(text.string.contains("-- 7"), "A pre-invalidation reply cannot restore stale cache; one latest request follows")
+    precondition(draft.string == "SELECT 42 AS preserved_draft", "DDL does not replace query drafts")
     await fixtureEngine.stop()
     refreshWindow.orderOut(nil)
-    print("PASS: actual DDL workspace reopens with zero engine requests, explicit refresh and metadata invalidation each reread; isolated fake engine, no remote I/O")
+    print("PASS: rows first, debounced bounded preload, inline/coalesced instant open, stale content during refresh, retry, latest selection, pause and invalidation generation; no remote I/O")
     print(
       "PASS: actual AppKit navigator grouping, four-level expansion, row construction, expansion retention, disconnect invalidation and original-record preservation (offscreen; no live-app interaction)"
     )

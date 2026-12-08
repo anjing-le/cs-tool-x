@@ -15,6 +15,13 @@ public struct DDLCache {
     self.maxBytes = max(1, maxBytes)
     self.lifetime = max(0, lifetime)
   }
+  /// Retain bounded old text for immediate stale display while revalidating.
+  public mutating func snapshot(for key: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> (text: String, isFresh: Bool)? {
+    guard var entry = entries[key] else { return nil }
+    guard now >= entry.created else { remove(key); return nil }
+    serial += 1; entry.access = serial; entries[key] = entry
+    return (entry.text, now - entry.created < lifetime)
+  }
   public mutating func value(for key: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> String? {
     guard var entry = entries[key] else { return nil }
     guard now >= entry.created, now - entry.created < lifetime else {
@@ -27,9 +34,6 @@ public struct DDLCache {
     remove(key)
     let size = text.utf8.count + key.utf8.count
     guard size <= maxBytes else { return }
-    for key in Array(entries.keys) {
-      if let entry = entries[key], now < entry.created || now - entry.created >= lifetime { remove(key) }
-    }
     while entries.count >= maxEntries || bytes + size > maxBytes {
       guard let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key else { break }
       remove(oldest)
